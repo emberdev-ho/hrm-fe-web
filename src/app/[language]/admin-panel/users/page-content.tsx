@@ -1,0 +1,329 @@
+"use client";
+
+import { RoleEnum } from "@/services/api/types/role";
+import withPageRequiredAuth from "@/services/auth/with-page-required-auth";
+import { useTranslation } from "@/services/i18n/client";
+import { PropsWithChildren, useCallback, useMemo, useState } from "react";
+import { useGetUsersQuery, usersQueryKeys } from "./queries/queries";
+import { TableVirtuoso } from "react-virtuoso";
+import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
+import { Progress } from "@/components/ui/progress";
+import TableComponents from "@/components/table/table-components";
+import { Button } from "@/components/ui/button";
+import { ChevronDown, ArrowUp, ArrowDown } from "lucide-react";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { User } from "@/services/api/types/user";
+import Link from "@/components/link";
+import useAuth from "@/services/auth/use-auth";
+import useConfirmDialog from "@/components/confirm-dialog/use-confirm-dialog";
+import { useDeleteUsersService } from "@/services/api/services/users";
+import removeDuplicatesFromArrayObjects from "@/services/helpers/remove-duplicates-from-array-of-objects";
+import { InfiniteData, useQueryClient } from "@tanstack/react-query";
+import UserFilter from "./user-filter";
+import { useRouter, useSearchParams } from "next/navigation";
+import { UserFilterType, UserSortType } from "./user-filter-types";
+import { SortEnum } from "@/services/api/types/sort-type";
+
+type UsersKeys = keyof User;
+
+function TableSortCellWrapper(
+  props: PropsWithChildren<{
+    width?: number;
+    orderBy: UsersKeys;
+    order: SortEnum;
+    column: UsersKeys;
+    handleRequestSort: (
+      event: React.MouseEvent<unknown>,
+      property: UsersKeys
+    ) => void;
+  }>
+) {
+  const active = props.orderBy === props.column;
+  return (
+    <th
+      className="text-muted-foreground h-10 px-2 text-left align-middle text-sm font-medium"
+      style={{ width: props.width }}
+    >
+      <Button
+        type="button"
+        variant="ghost"
+        size="sm"
+        className="-ml-2 h-8 gap-1"
+        onClick={(e) => props.handleRequestSort(e, props.column)}
+      >
+        {props.children}
+        {active ? (
+          props.order === SortEnum.ASC ? (
+            <ArrowUp className="size-4" />
+          ) : (
+            <ArrowDown className="size-4" />
+          )
+        ) : null}
+      </Button>
+    </th>
+  );
+}
+
+function Actions({ user }: { user: User }) {
+  const { user: authUser } = useAuth();
+  const { confirmDialog } = useConfirmDialog();
+  const fetchUserDelete = useDeleteUsersService();
+  const queryClient = useQueryClient();
+  const canDelete = user.id !== authUser?.id;
+  const { t: tUsers } = useTranslation("admin-panel-users");
+
+  const handleDelete = async () => {
+    const isConfirmed = await confirmDialog({
+      title: tUsers("admin-panel-users:confirm.delete.title"),
+      message: tUsers("admin-panel-users:confirm.delete.message"),
+    });
+
+    if (isConfirmed) {
+      const searchParams = new URLSearchParams(window.location.search);
+      const searchParamsFilter = searchParams.get("filter");
+      const searchParamsSort = searchParams.get("sort");
+
+      let filter: UserFilterType | undefined = undefined;
+      let sort: UserSortType | undefined = {
+        order: SortEnum.DESC,
+        orderBy: "id",
+      };
+
+      if (searchParamsFilter) {
+        filter = JSON.parse(searchParamsFilter);
+      }
+
+      if (searchParamsSort) {
+        sort = JSON.parse(searchParamsSort);
+      }
+
+      const previousData = queryClient.getQueryData<
+        InfiniteData<{ nextPage: number; data: User[] }>
+      >(usersQueryKeys.list().sub.by({ sort, filter }).key);
+
+      await queryClient.cancelQueries({ queryKey: usersQueryKeys.list().key });
+
+      const newData = {
+        ...previousData,
+        pages: previousData?.pages.map((page) => ({
+          ...page,
+          data: page?.data.filter((item) => item.id !== user.id),
+        })),
+      };
+
+      queryClient.setQueryData(
+        usersQueryKeys.list().sub.by({ sort, filter }).key,
+        newData
+      );
+
+      await fetchUserDelete({
+        id: user.id,
+      });
+    }
+  };
+
+  const editButton = (
+    <Button size="sm" className={canDelete ? "rounded-r-none" : ""} asChild>
+      <Link href={`/admin-panel/users/edit/${user.id}`}>
+        {tUsers("admin-panel-users:actions.edit")}
+      </Link>
+    </Button>
+  );
+
+  if (!canDelete) {
+    return editButton;
+  }
+
+  return (
+    <div className="flex items-center gap-0">
+      {editButton}
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <Button
+            size="sm"
+            className="rounded-l-none border-l px-2"
+            aria-label="More actions"
+          >
+            <ChevronDown className="size-4" />
+          </Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end">
+          <DropdownMenuItem
+            className="text-destructive focus:text-destructive"
+            onClick={handleDelete}
+          >
+            {tUsers("admin-panel-users:actions.delete")}
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
+    </div>
+  );
+}
+
+function Users() {
+  const { t: tUsers } = useTranslation("admin-panel-users");
+  const { t: tRoles } = useTranslation("admin-panel-roles");
+  const searchParams = useSearchParams();
+  const router = useRouter();
+  const [{ order, orderBy }, setSort] = useState<{
+    order: SortEnum;
+    orderBy: UsersKeys;
+  }>(() => {
+    const searchParamsSort = searchParams.get("sort");
+    if (searchParamsSort) {
+      return JSON.parse(searchParamsSort);
+    }
+    return { order: SortEnum.DESC, orderBy: "id" };
+  });
+
+  const handleRequestSort = (
+    event: React.MouseEvent<unknown>,
+    property: UsersKeys
+  ) => {
+    const isAsc = orderBy === property && order === SortEnum.ASC;
+    const sp = new URLSearchParams(window.location.search);
+    const newOrder = isAsc ? SortEnum.DESC : SortEnum.ASC;
+    const newOrderBy = property;
+    sp.set("sort", JSON.stringify({ order: newOrder, orderBy: newOrderBy }));
+    setSort({
+      order: newOrder,
+      orderBy: newOrderBy,
+    });
+    router.push(window.location.pathname + "?" + sp.toString());
+  };
+
+  const filter = useMemo(() => {
+    const searchParamsFilter = searchParams.get("filter");
+    if (searchParamsFilter) {
+      return JSON.parse(searchParamsFilter) as UserFilterType;
+    }
+
+    return undefined;
+  }, [searchParams]);
+
+  const { data, hasNextPage, isFetchingNextPage, fetchNextPage } =
+    useGetUsersQuery({ filter, sort: { order, orderBy } });
+
+  const handleScroll = useCallback(() => {
+    if (!hasNextPage || isFetchingNextPage) return;
+    fetchNextPage();
+  }, [hasNextPage, isFetchingNextPage, fetchNextPage]);
+
+  const result = useMemo(() => {
+    const result =
+      (data?.pages.flatMap((page) => page?.data) as User[]) ?? ([] as User[]);
+
+    return removeDuplicatesFromArrayObjects(result, "id");
+  }, [data]);
+
+  return (
+    <div className="container mx-auto max-w-7xl px-4 py-6">
+      <div className="mb-6 flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+        <h1 className="text-3xl font-semibold tracking-tight">
+          {tUsers("admin-panel-users:title")}
+        </h1>
+        <div className="flex flex-wrap items-center gap-2">
+          <UserFilter />
+          <Button
+            variant="default"
+            className="bg-emerald-600 hover:bg-emerald-700"
+            asChild
+          >
+            <Link href="/admin-panel/users/create">
+              {tUsers("admin-panel-users:actions.create")}
+            </Link>
+          </Button>
+        </div>
+      </div>
+
+      <div className="mb-2">
+        <TableVirtuoso
+          style={{ height: 500 }}
+          data={result}
+          components={TableComponents}
+          endReached={handleScroll}
+          overscan={20}
+          useWindowScroll
+          increaseViewportBy={400}
+          fixedHeaderContent={() => (
+            <>
+              <tr className="bg-muted/50 border-b">
+                <th className="w-[50px] p-2" />
+                <TableSortCellWrapper
+                  width={100}
+                  orderBy={orderBy}
+                  order={order}
+                  column="id"
+                  handleRequestSort={handleRequestSort}
+                >
+                  {tUsers("admin-panel-users:table.column1")}
+                </TableSortCellWrapper>
+                <th
+                  className="p-2 text-left text-sm font-medium"
+                  style={{ width: 200 }}
+                >
+                  {tUsers("admin-panel-users:table.column2")}
+                </th>
+                <TableSortCellWrapper
+                  orderBy={orderBy}
+                  order={order}
+                  column="email"
+                  handleRequestSort={handleRequestSort}
+                >
+                  {tUsers("admin-panel-users:table.column3")}
+                </TableSortCellWrapper>
+                <th className="w-20 p-2 text-left text-sm font-medium">
+                  {tUsers("admin-panel-users:table.column4")}
+                </th>
+                <th className="w-[130px] p-2" />
+              </tr>
+              {isFetchingNextPage && (
+                <tr>
+                  <td colSpan={6} className="p-0">
+                    <Progress className="h-1 rounded-none" value={66} />
+                  </td>
+                </tr>
+              )}
+            </>
+          )}
+          itemContent={(index, user) => (
+            <>
+              <td className="p-2 align-middle" style={{ width: 50 }}>
+                <Avatar className="size-9">
+                  <AvatarImage
+                    src={user?.photo?.path}
+                    alt={`${user?.firstName} ${user?.lastName}`}
+                  />
+                  <AvatarFallback>
+                    {user?.firstName?.[0]}
+                    {user?.lastName?.[0]}
+                  </AvatarFallback>
+                </Avatar>
+              </td>
+              <td className="p-2 align-middle" style={{ width: 100 }}>
+                {user?.id}
+              </td>
+              <td className="p-2 align-middle" style={{ width: 200 }}>
+                {user?.firstName} {user?.lastName}
+              </td>
+              <td className="p-2 align-middle">{user?.email}</td>
+              <td className="w-20 p-2 align-middle">
+                {tRoles(`role.${user?.role?.id}`)}
+              </td>
+              <td className="w-[130px] p-2 align-middle">
+                {!!user && <Actions user={user} />}
+              </td>
+            </>
+          )}
+        />
+      </div>
+    </div>
+  );
+}
+
+export default withPageRequiredAuth(Users, { roles: [RoleEnum.ADMIN] });
